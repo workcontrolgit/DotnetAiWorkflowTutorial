@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src\HrAiWorkflow.Core\HrAiWorkflow.Core.csproj" />
+    <Project Path="src\HrAiWorkflow.Application\HrAiWorkflow.Application.csproj" />
+    <Project Path="src\HrAiWorkflow.Infrastructure\HrAiWorkflow.Infrastructure.csproj" />
+    <Project Path="src\HrAiWorkflow.McpServer\HrAiWorkflow.McpServer.csproj" />
+    <Project Path="src\HrAiWorkflow.Agents\HrAiWorkflow.Agents.csproj" />
+    <Project Path="src\HrAiWorkflow.Web\HrAiWorkflow.Web.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools\UsaJobsFetcher\UsaJobsFetcher.csproj" />
+  </Folder>
+</Solution>

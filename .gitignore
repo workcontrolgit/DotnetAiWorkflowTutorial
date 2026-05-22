@@ -1,0 +1,55 @@
+.wolf/
+
+## .NET
+bin/
+obj/
+*.user
+.vs/
+*.suo
+.vscode/*
+!.vscode/mcp.json
+*.swp
+
+## Secrets & environment
+appsettings.Development.json
+appsettings.Production.json
+appsettings.Staging.json
+*.pfx
+*.p12
+secrets.json
+
+## EF Core
+*.db
+*.db-shm
+*.db-wal
+
+## Logs
+Logs/
+*.log
+
+## Publish output
+publish/
+artifacts/
+
+## NuGet
+*.nupkg
+.nuget/
+
+## Node
+node_modules/
+
+## OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Playwright
+.playwright-mcp/
+
+# OpenWolf
+.wolf/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
