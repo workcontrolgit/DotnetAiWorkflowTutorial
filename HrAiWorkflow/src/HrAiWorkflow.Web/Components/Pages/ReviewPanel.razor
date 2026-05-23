@@ -1,0 +1,254 @@
+@page "/review"
+@attribute [Authorize(Roles = "hr-specialist")]
+@rendermode InteractiveServer
+@inject IDraftWorkflowService DraftWorkflow
+@inject AgentOrchestrator Orchestrator
+@inject WordExportService WordExport
+@inject IJSRuntime JS
+@using HrAiWorkflow.Core.Entities
+@using HrAiWorkflow.Core.Enums
+@using HrAiWorkflow.Agents
+@using HrAiWorkflow.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+
+<div class="review-page">
+    <div class="review-header">
+        <h2>Pending Reviews</h2>
+        <span class="pending-badge">@_pendingDrafts.Count pending</span>
+    </div>
+
+    @if (!_pendingDrafts.Any())
+    {
+        <div class="review-empty">No drafts pending review.</div>
+    }
+    else
+    {
+        <div class="draft-list">
+            @foreach (var draft in _pendingDrafts)
+            {
+                <div class="draft-list-item @(_selectedDraftId == draft.Id ? "selected" : "")"
+                     @onclick="() => SelectDraft(draft.Id)">
+                    <div class="draft-list-title">@(draft.Position?.Title ?? $"Position #{draft.PositionId}")</div>
+                    <div class="draft-list-meta">
+                        v@(draft.IterationCount) · @draft.UpdatedAt.LocalDateTime.ToString("MMM d, h:mm tt")
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
+    @if (_selectedDraft is not null)
+    {
+        <div class="review-panel">
+            <div class="panel-header">
+                <div>
+                    <h3>@(_selectedDraft.Position?.Title ?? $"Position #{_selectedDraft.PositionId}")</h3>
+                    <span class="panel-meta">Iteration v@(_selectedDraft.IterationCount) · By @_selectedDraft.CreatedByUserId</span>
+                </div>
+                <button class="close-btn" @onclick="() => _selectedDraft = null">✕</button>
+            </div>
+
+            <!-- Iteration history pills -->
+            @if (_selectedDraft.Iterations.Any())
+            {
+                <div class="iteration-pills">
+                    @foreach (var iter in _selectedDraft.Iterations.OrderBy(i => i.IterationNumber))
+                    {
+                        <button class="pill @(_selectedIteration?.Id == iter.Id ? "active" : "")"
+                                @onclick="() => _selectedIteration = iter">
+                            v@(iter.IterationNumber)
+                        </button>
+                    }
+                </div>
+            }
+
+            <!-- Draft content -->
+            <div class="panel-section">
+                <h4>Job Description Draft</h4>
+                <div class="jd-content">@(_selectedIteration?.HrDraftOutput ?? _selectedDraft.CurrentContent)</div>
+            </div>
+
+            <!-- Compliance report -->
+            @if (_selectedIteration is not null && !string.IsNullOrEmpty(_selectedIteration.ComplianceReport))
+            {
+                <div class="panel-section compliance-section">
+                    <h4>Compliance Report</h4>
+                    <pre class="compliance-content">@_selectedIteration.ComplianceReport</pre>
+                </div>
+            }
+
+            <!-- Action bar -->
+            <div class="action-bar">
+                @if (!_showRejectForm)
+                {
+                    <button class="btn-approve" @onclick="ApproveAsync" disabled="@_processing">
+                        @(_processing ? "Processing…" : "✔ Approve")
+                    </button>
+                    <button class="btn-reject" @onclick="() => _showRejectForm = true" disabled="@_processing">
+                        Reject ▼
+                    </button>
+                    <button class="btn-export" @onclick="ExportWordAsync" disabled="@_processing">
+                        ⬇ Export Word
+                    </button>
+                }
+                else
+                {
+                    <div class="reject-form">
+                        <label>Feedback for rejection:</label>
+                        <textarea class="reject-input" @bind="_rejectFeedback" rows="3"
+                                  placeholder="Explain what needs to change…"></textarea>
+                        <div class="reject-routing">
+                            <label>
+                                <input type="radio" name="routing" value="AgentLoop"
+                                       checked="@(_rejectRouting == RejectionRouting.AgentLoop)"
+                                       @onchange="() => _rejectRouting = RejectionRouting.AgentLoop" />
+                                Send back to agents (auto re-draft)
+                            </label>
+                            <label>
+                                <input type="radio" name="routing" value="BackToManager"
+                                       checked="@(_rejectRouting == RejectionRouting.BackToManager)"
+                                       @onchange="() => _rejectRouting = RejectionRouting.BackToManager" />
+                                Send back to manager (manual re-prompt)
+                            </label>
+                        </div>
+                        <div class="reject-actions">
+                            <button class="btn-cancel" @onclick="() => _showRejectForm = false">Cancel</button>
+                            <button class="btn-reject-confirm" @onclick="RejectAsync" disabled="@_processing">
+                                @(_processing ? "Processing…" : "Submit Rejection")
+                            </button>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            @if (!string.IsNullOrEmpty(_actionMessage))
+            {
+                <div class="action-message @(_actionSuccess ? "success" : "error")">
+                    @_actionMessage
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private string _userId = string.Empty;
+    private List<JobDescriptionDraft> _pendingDrafts = [];
+    private Guid? _selectedDraftId;
+    private JobDescriptionDraft? _selectedDraft;
+    private DraftIteration? _selectedIteration;
+
+    private bool _showRejectForm;
+    private string _rejectFeedback = string.Empty;
+    private RejectionRouting _rejectRouting = RejectionRouting.AgentLoop;
+    private bool _processing;
+    private string? _actionMessage;
+    private bool _actionSuccess;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var auth = await AuthState;
+            _userId = auth.User.FindFirst("sub")?.Value
+                   ?? auth.User.Identity?.Name
+                   ?? "specialist";
+        }
+        await LoadPendingAsync();
+    }
+
+    private async Task LoadPendingAsync()
+    {
+        _pendingDrafts = [.. await DraftWorkflow.GetPendingReviewsAsync()];
+    }
+
+    private async Task SelectDraft(Guid id)
+    {
+        _selectedDraftId = id;
+        _selectedDraft = await DraftWorkflow.GetDraftAsync(id);
+        _selectedIteration = _selectedDraft?.Iterations.OrderByDescending(i => i.IterationNumber).FirstOrDefault();
+        _showRejectForm = false;
+        _actionMessage = null;
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (_selectedDraft is null) return;
+        _processing = true;
+        try
+        {
+            await DraftWorkflow.ApproveDraftAsync(_selectedDraft.Id, _userId);
+            _actionSuccess = true;
+            _actionMessage = $"JD approved and saved to Position #{_selectedDraft.PositionId}.";
+            _pendingDrafts.RemoveAll(d => d.Id == _selectedDraft.Id);
+            _selectedDraft = null;
+        }
+        catch (Exception ex)
+        {
+            _actionSuccess = false;
+            _actionMessage = $"Approval failed: {ex.Message}";
+        }
+        finally { _processing = false; }
+    }
+
+    private async Task ExportWordAsync()
+    {
+        if (_selectedDraft is null) return;
+        _processing = true;
+        try
+        {
+            var bytes = await WordExport.ExportDraftAsync(_selectedDraft.Id);
+            var base64 = Convert.ToBase64String(bytes);
+            var filename = $"JD-Position{_selectedDraft.PositionId}-v{_selectedDraft.IterationCount}.docx";
+            await JS.InvokeVoidAsync("saveAsFile", filename, base64);
+        }
+        finally { _processing = false; }
+    }
+
+    private async Task RejectAsync()
+    {
+        if (_selectedDraft is null || string.IsNullOrWhiteSpace(_rejectFeedback)) return;
+        _processing = true;
+        try
+        {
+            await DraftWorkflow.RejectDraftAsync(_selectedDraft.Id, _userId, _rejectFeedback, _rejectRouting);
+
+            if (_rejectRouting == RejectionRouting.AgentLoop)
+            {
+                _actionMessage = "Rejected. Re-running agents with feedback…";
+                StateHasChanged();
+
+                var positionId = _selectedDraft.PositionId;
+                var prompt = _selectedDraft.CurrentContent;
+                var feedback = _rejectFeedback;
+                var createdByUserId = _selectedDraft.CreatedByUserId;
+
+                // Create a new draft for the re-run
+                var newDraft = await DraftWorkflow.CreateDraftAsync(positionId, createdByUserId, prompt);
+                _ = Task.Run(async () =>
+                {
+                    try { await Orchestrator.RunAsync(newDraft.Id, positionId, prompt, feedback); }
+                    catch { /* logged inside orchestrator */ }
+                });
+                _actionMessage = "Agents re-running. New draft will appear in queue shortly.";
+            }
+            else
+            {
+                _actionMessage = "Rejected. Manager notified to re-submit with your feedback.";
+            }
+
+            _actionSuccess = true;
+            _pendingDrafts.RemoveAll(d => d.Id == _selectedDraft.Id);
+            _selectedDraft = null;
+            _showRejectForm = false;
+        }
+        catch (Exception ex)
+        {
+            _actionSuccess = false;
+            _actionMessage = $"Rejection failed: {ex.Message}";
+        }
+        finally { _processing = false; }
+    }
+}

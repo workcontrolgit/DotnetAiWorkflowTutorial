@@ -1,0 +1,38 @@
+@inherits LayoutComponentBase
+
+<div class="app-layout">
+    <ChatSidebar @ref="_sidebar"
+                 ActiveSessionId="_activeSessionId"
+                 OnSessionSelected="HandleSessionSelected" />
+    <main class="chat-main">
+        <Chat SessionId="_activeSessionId"
+              OnSessionCreated="HandleSessionCreated"
+              OnTitleUpdated="HandleTitleUpdated" />
+    </main>
+    <ToastContainer />
+</div>
+
+@code {
+    private ChatSidebar? _sidebar;
+    private Guid? _activeSessionId;
+
+    private async Task HandleSessionSelected(Guid? id)
+    {
+        _activeSessionId = id;
+        StateHasChanged();
+    }
+
+    private async Task HandleSessionCreated(Guid id)
+    {
+        _activeSessionId = id;
+        if (_sidebar is not null)
+            await _sidebar.RefreshAsync();
+        StateHasChanged();
+    }
+
+    private async Task HandleTitleUpdated()
+    {
+        if (_sidebar is not null)
+            await _sidebar.RefreshAsync();
+    }
+}

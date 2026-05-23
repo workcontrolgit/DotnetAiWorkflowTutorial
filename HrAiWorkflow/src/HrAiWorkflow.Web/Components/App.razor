@@ -5,9 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HR AI Workflow</title>
     <base href="/" />
+    <link rel="stylesheet" href="app.css" />
 </head>
 <body>
     <Routes />
     <script src="_framework/blazor.web.js"></script>
+    <script>
+        window.saveAsFile = (filename, base64) => {
+            const a = document.createElement('a');
+            a.href = 'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,' + base64;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        };
+    </script>
 </body>
 </html>

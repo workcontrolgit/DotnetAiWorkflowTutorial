@@ -1,6 +1,8 @@
 // src/HrAiWorkflow.Infrastructure/DependencyInjection.cs
+using HrAiWorkflow.Application.Services;
 using HrAiWorkflow.Core.Interfaces;
 using HrAiWorkflow.Infrastructure.Repositories;
+using HrAiWorkflow.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -17,6 +19,8 @@ public static class DependencyInjection
 
         services.AddScoped<IPositionRepository, PositionRepository>();
         services.AddScoped<IHiringOrganizationRepository, HiringOrganizationRepository>();
+        services.AddScoped<IChatHistoryService, ChatHistoryService>();
+        services.AddScoped<IDraftWorkflowService, DraftWorkflowService>();
 
         return services;
     }

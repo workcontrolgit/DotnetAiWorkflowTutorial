@@ -1,0 +1,77 @@
+@rendermode InteractiveServer
+@inject IChatHistoryService ChatHistory
+@inject NavigationManager Nav
+@using Microsoft.AspNetCore.Components.Authorization
+
+<div class="sidebar">
+    <div class="sidebar-header">
+        <h2>HR AI Workflow</h2>
+        <p>Powered by Ollama</p>
+        <button class="new-chat-btn" @onclick="NewChat">+ New Chat</button>
+    </div>
+    <div class="session-list">
+        @foreach (var session in _sessions)
+        {
+            <div class="session-item @(session.Id == ActiveSessionId ? "active" : "")"
+                 @onclick="() => LoadSession(session.Id)">
+                @session.Title
+            </div>
+        }
+    </div>
+    <AuthorizeView Roles="hr-specialist">
+        <Authorized>
+            <div class="sidebar-nav">
+                <a href="/review" class="nav-link @(Nav.Uri.Contains("/review") ? "active" : "")">
+                    📋 Pending Reviews
+                </a>
+            </div>
+        </Authorized>
+    </AuthorizeView>
+    <div class="sidebar-footer">
+        <AuthorizeView>
+            <Authorized>
+                <div class="user-info">
+                    <span class="user-name">@context.User.Identity?.Name</span>
+                    <span class="user-role">@(context.User.IsInRole("manager") ? "Manager" : context.User.IsInRole("hr-specialist") ? "HR Specialist" : "")</span>
+                </div>
+                <a href="/logout" class="logout-link">Sign out</a>
+            </Authorized>
+        </AuthorizeView>
+    </div>
+</div>
+
+@code {
+    [Parameter] public Guid? ActiveSessionId { get; set; }
+    [Parameter] public EventCallback<Guid?> OnSessionSelected { get; set; }
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private string _userId = "demo";
+    private List<HrAiWorkflow.Core.Entities.ChatSession> _sessions = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var auth = await AuthState;
+            _userId = auth.User.FindFirst("sub")?.Value
+                   ?? auth.User.Identity?.Name
+                   ?? "demo";
+        }
+        await LoadSessionsAsync();
+    }
+
+    public async Task RefreshAsync() => await LoadSessionsAsync();
+
+    private async Task LoadSessionsAsync()
+    {
+        _sessions = [.. await ChatHistory.GetSessionsAsync(_userId)];
+        StateHasChanged();
+    }
+
+    private async Task LoadSession(Guid id) =>
+        await OnSessionSelected.InvokeAsync(id);
+
+    private async Task NewChat() =>
+        await OnSessionSelected.InvokeAsync(null);
+}

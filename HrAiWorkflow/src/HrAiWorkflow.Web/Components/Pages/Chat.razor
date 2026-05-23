@@ -1,0 +1,231 @@
+@page "/"
+@page "/chat"
+@page "/chat/{SessionId:guid}"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject IChatClient ChatClient
+@inject IChatHistoryService ChatHistory
+@inject IList<AITool> McpTools
+@inject IDraftWorkflowService DraftWorkflow
+@inject AgentOrchestrator Orchestrator
+@inject NavigationManager Nav
+@using HrAiWorkflow.Agents
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.AI
+
+<div class="chat-toolbar">
+    <h3>@_sessionTitle</h3>
+</div>
+
+<div class="chat-messages" @ref="_messagesDiv">
+    @if (!_messages.Any())
+    {
+        <div class="chat-empty">Ask about open positions or request a job description draft.</div>
+    }
+
+    @foreach (var msg in _messages)
+    {
+        <ChatMessage Role="@msg.Role" Content="@msg.Content" />
+    }
+
+    @if (_draftStatusMessage is not null)
+    {
+        <div class="draft-status-card">
+            <div class="draft-status-icon">📄</div>
+            <div class="draft-status-text">@_draftStatusMessage</div>
+        </div>
+    }
+
+    @if (_thinking)
+    {
+        <div class="thinking">Thinking&#8230;</div>
+    }
+</div>
+
+<div class="chat-input-area">
+    <div class="input-row">
+        <textarea class="chat-input"
+                  @bind="_input"
+                  @onkeydown="HandleKeyDown"
+                  placeholder="Ask a question or request a job description draft&#8230;"
+                  rows="1"
+                  disabled="@_streaming">
+        </textarea>
+        <button class="send-btn" @onclick="SendAsync" disabled="@(_streaming || string.IsNullOrWhiteSpace(_input))">
+            Send
+        </button>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+    private string _userId = "demo";
+
+    [Parameter] public Guid? SessionId { get; set; }
+    [Parameter] public EventCallback<Guid> OnSessionCreated { get; set; }
+    [Parameter] public EventCallback OnTitleUpdated { get; set; }
+
+    private Guid? _currentSessionId;
+    private string _sessionTitle = "New Chat";
+    private readonly List<(string Role, string Content)> _messages = [];
+    private string _input = string.Empty;
+    private bool _thinking = false;
+    private bool _streaming = false;
+    private ElementReference _messagesDiv;
+    private Guid? _pendingDraftId;
+    private string? _draftStatusMessage;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var auth = await AuthState;
+            _userId = auth.User.FindFirst("sub")?.Value
+                   ?? auth.User.Identity?.Name
+                   ?? "demo";
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (SessionId.HasValue && SessionId != _currentSessionId)
+        {
+            _currentSessionId = SessionId;
+            var msgs = await ChatHistory.GetMessagesAsync(SessionId.Value);
+            _messages.Clear();
+            foreach (var m in msgs)
+                _messages.Add((m.Role, m.Content));
+
+            var sessions = await ChatHistory.GetSessionsAsync(_userId);
+            var session = sessions.FirstOrDefault(s => s.Id == SessionId.Value);
+            _sessionTitle = session?.Title ?? "Chat";
+        }
+        else if (!SessionId.HasValue)
+        {
+            _currentSessionId = null;
+            _sessionTitle = "New Chat";
+            _messages.Clear();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey && !_streaming && !string.IsNullOrWhiteSpace(_input))
+            await SendAsync();
+    }
+
+    private async Task SendAsync()
+    {
+        if (_streaming || string.IsNullOrWhiteSpace(_input)) return;
+
+        var userText = _input.Trim();
+        _input = string.Empty;
+        _streaming = true;
+        _thinking = true;
+        bool isFirstMessage = _currentSessionId == null;
+
+        // Ensure session exists
+        if (_currentSessionId == null)
+        {
+            var session = await ChatHistory.CreateSessionAsync(_userId);
+            _currentSessionId = session.Id;
+            await OnSessionCreated.InvokeAsync(session.Id);
+        }
+
+        // Save + display user message
+        await ChatHistory.SaveMessageAsync(_currentSessionId.Value, "user", userText);
+        _messages.Add(("user", userText));
+        StateHasChanged();
+
+        // Stream assistant response
+        var assistantContent = string.Empty;
+        _messages.Add(("assistant", string.Empty));
+
+        try
+        {
+            var history = _messages.SkipLast(1)
+                .Select(m => new Microsoft.Extensions.AI.ChatMessage(
+                    m.Role == "user" ? Microsoft.Extensions.AI.ChatRole.User : Microsoft.Extensions.AI.ChatRole.Assistant,
+                    m.Content))
+                .ToList();
+
+            var options = McpTools.Count > 0
+                ? new ChatOptions { Tools = [.. McpTools] }
+                : null;
+
+            await foreach (var chunk in ChatClient.GetStreamingResponseAsync(history, options))
+            {
+                _thinking = false;
+                assistantContent += chunk.Text;
+                _messages[^1] = ("assistant", assistantContent);
+                StateHasChanged();
+            }
+        }
+        finally
+        {
+            _thinking = false;
+            _streaming = false;
+        }
+
+        // Persist assistant message
+        await ChatHistory.SaveMessageAsync(_currentSessionId.Value, "assistant", assistantContent);
+
+        // Check for draft trigger
+        if (DraftTriggerDetector.IsDraftRequest(userText))
+        {
+            var positionId = DraftTriggerDetector.ExtractPositionId(userText);
+            if (positionId.HasValue)
+            {
+                var draft = await DraftWorkflow.CreateDraftAsync(positionId.Value, _userId, userText);
+                _pendingDraftId = draft.Id;
+                _draftStatusMessage = $"Draft v1 in progress for Position #{positionId}. Agents running…";
+                StateHasChanged();
+
+                // Fire-and-forget agent pipeline
+                _ = RunOrchestrationAsync(draft.Id, positionId.Value, userText);
+            }
+        }
+
+        // Auto-title after first message (fire-and-forget)
+        if (isFirstMessage)
+            _ = AutoTitleAsync(userText);
+
+        StateHasChanged();
+    }
+
+    private async Task RunOrchestrationAsync(Guid draftId, int positionId, string prompt)
+    {
+        try
+        {
+            var (_, report) = await Orchestrator.RunAsync(draftId, positionId, prompt);
+            _draftStatusMessage = report.IsCompliant
+                ? $"Draft v1 submitted for HR review. Compliance: ✔ All checks passed."
+                : $"Draft v1 submitted for HR review. Compliance: ⚠ {report.Issues.Count} issue(s) flagged.";
+        }
+        catch (Exception ex)
+        {
+            _draftStatusMessage = $"Agent pipeline failed: {ex.Message}";
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task AutoTitleAsync(string firstMessage)
+    {
+        try
+        {
+            var titlePrompt = new List<Microsoft.Extensions.AI.ChatMessage>
+            {
+                new(Microsoft.Extensions.AI.ChatRole.User,
+                    $"Summarize this message in 5 words or fewer: {firstMessage}")
+            };
+            var response = await ChatClient.GetResponseAsync(titlePrompt);
+            var title = response.Text?.Trim().Trim('"') ?? "Chat";
+            if (title.Length > 60) title = title[..60];
+            _sessionTitle = title;
+            await ChatHistory.UpdateTitleAsync(_currentSessionId!.Value, title);
+            await OnTitleUpdated.InvokeAsync();
+            StateHasChanged();
+        }
+        catch { /* non-critical */ }
+    }
+}
